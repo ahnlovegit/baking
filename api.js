@@ -7,6 +7,15 @@
   const LIVE = Boolean(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY);
   const WITH_OWNER = '*, owner:profiles(name)';
 
+  // localStorage có thể bị chặn (chế độ riêng tư, khung nhúng): khi đó lưu tạm trong bộ nhớ
+  const store = (() => {
+    try { localStorage.setItem('__t', '1'); localStorage.removeItem('__t'); return localStorage; }
+    catch (e) {
+      const m = {};
+      return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } };
+    }
+  })();
+
   function viError(e) {
     const m = String((e && (e.message || e.error_description)) || e || '');
     if (/anonymous sign-ins are disabled/i.test(m)) return 'Supabase chưa bật đăng nhập ẩn danh. Admin cần bật “Allow anonymous sign-ins”.';
@@ -111,9 +120,9 @@
         }]
       };
     }
-    const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || seed(); } catch (e) { return seed(); } };
+    const read = () => { try { return JSON.parse(store.getItem(KEY)) || seed(); } catch (e) { return seed(); } };
     const write = (d) => {
-      try { localStorage.setItem(KEY, JSON.stringify(d)); }
+      try { store.setItem(KEY, JSON.stringify(d)); }
       catch (e) { throw new Error('Bộ nhớ trình duyệt đã đầy (chế độ thử). Bớt ảnh đi nhé.'); }
     };
     const withOwner = (d, r) => Object.assign({}, r, { owner: d.users[r.owner_id] ? { name: d.users[r.owner_id].name } : null });
@@ -169,9 +178,9 @@
       },
       subscribe(fn) { addEventListener('storage', (e) => { if (e.key === KEY) fn(); }); },
       setAdminMode(on) { const d = read(); d.adminMode = Boolean(on); write(d); },
-      reset() { localStorage.removeItem(KEY); }
+      reset() { store.removeItem(KEY); }
     };
   }
 
-  window.BakingApi = { create: () => (LIVE ? supabaseApi() : localApi()), viError, LIVE };
+  window.BakingApi = { create: () => (LIVE ? supabaseApi() : localApi()), viError, LIVE, store };
 })();

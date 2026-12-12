@@ -48,6 +48,25 @@
     return new Date(t).toLocaleDateString('vi-VN');
   }
 
+  /* Hộp thoại trong trang (thay cho confirm/prompt của trình duyệt) */
+  function ask(o) {
+    return new Promise((res) => {
+      const back = document.activeElement;
+      const d = document.createElement('div');
+      d.className = 'modal';
+      d.innerHTML = `<form class="sheet" role="dialog" aria-modal="true" aria-labelledby="m-t">
+        <h2 id="m-t">${esc(o.title)}</h2>${o.text ? `<p>${esc(o.text)}</p>` : ''}
+        ${o.input ? `<input class="input" id="m-i" inputmode="decimal" value="${esc(o.value || '')}" aria-label="${esc(o.title)}">` : ''}
+        <div class="m-acts"><button type="button" class="btn" data-m="no">Thôi</button><button type="submit" class="btn ${o.danger ? 'danger-fill' : 'pri'}">${esc(o.ok || 'Đồng ý')}</button></div></form>`;
+      const done = (v) => { d.remove(); if (back && back.focus) back.focus(); res(v); };
+      d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-m=no]')) done(null); });
+      d.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(null); });
+      d.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); done(o.input ? $('#m-i', d).value : true); });
+      document.body.appendChild(d);
+      setTimeout(() => ($('#m-i', d) || $('[type=submit]', d)).focus(), 30);
+    });
+  }
+
   function toast(msg) {
     const e = $('#toast');
     e.textContent = msg;
@@ -126,8 +145,8 @@
 
   // Dữ liệu riêng từng máy: đang làm dở, số lần đã làm, giao diện sáng/tối
   const LKEY = 'baking-local-v1';
-  const L = (() => { try { return Object.assign({ cook: {}, made: {}, theme: 'auto' }, JSON.parse(localStorage.getItem(LKEY))); } catch (e) { return { cook: {}, made: {}, theme: 'auto' }; } })();
-  const saveL = () => { try { localStorage.setItem(LKEY, JSON.stringify(L)); } catch (e) { /* bộ nhớ đầy: bỏ qua */ } };
+  const L = (() => { try { return Object.assign({ cook: {}, made: {}, theme: 'auto' }, JSON.parse(BakingApi.store.getItem(LKEY))); } catch (e) { return { cook: {}, made: {}, theme: 'auto' }; } })();
+  const saveL = () => { try { BakingApi.store.setItem(LKEY, JSON.stringify(L)); } catch (e) { /* bộ nhớ đầy: bỏ qua */ } };
 
   const canEdit = (row) => Boolean(S.me && row && (row.owner_id === S.me.id || S.me.admin));
   const ownerName = (row) => (S.me && row.owner_id === S.me.id ? 'Bạn' : (row.owner && row.owner.name) || 'Ai đó');
@@ -235,6 +254,7 @@
     const a = filtered(kind), rec = kind === 'recipes';
     if (a.length) return a.map((x) => card(kind, x)).join('');
     if (!S[kind].length) return `<div class="empty"><b>Chưa có ${rec ? 'công thức' : 'bài học'} nào</b>Bấm “${rec ? 'Công thức mới' : 'Bài học mới'}” để thêm cái đầu tiên.</div>`;
+    if (ui.filter[kind] === 'mine' && !ui.q[kind].trim()) return `<div class="empty"><b>Bạn chưa tạo ${rec ? 'công thức' : 'bài học'} nào</b><a href="#/new/${rec ? 'recipe' : 'lesson'}">Tạo ${rec ? 'công thức' : 'bài học'} đầu tiên</a></div>`;
     return `<div class="empty"><b>Không tìm thấy</b>Thử từ khoá khác hoặc bỏ bộ lọc.</div>`;
   }
 
@@ -739,7 +759,7 @@
     else if (a === 'scale-reset') { delete ui.scale[rec.id]; render(); }
     else if (a === 'delete') {
       const kind = t.dataset.kind, x = (kind === 'recipes' ? findRecipe : findLesson)(t.dataset.id);
-      if (!x || !confirm(`Xoá “${x.name || x.title}”? Không hoàn tác được.`)) return;
+      if (!x || !(await ask({ title: `Xoá “${x.name || x.title}”?`, text: 'Không hoàn tác được.', ok: 'Xoá', danger: true }))) return;
       try {
         await api.remove(kind, x.id);
         S[kind] = S[kind].filter((y) => y.id !== x.id);
@@ -765,13 +785,13 @@
       saveL(); render();
     }
     else if (a === 'cook-cancel') {
-      if (!confirm('Huỷ lần làm này? Tiến độ và hẹn giờ sẽ bị xoá.')) return;
+      if (!(await ask({ title: 'Huỷ lần làm này?', text: 'Tiến độ và hẹn giờ sẽ bị xoá, lần này không được tính.', ok: 'Huỷ lần làm', danger: true }))) return;
       delete L.cook[r.id]; saveL(); go('#/recipe/' + r.id);
     }
     else if (a === 't-start' || a === 't-custom') {
-      let m = Number(t.dataset.m);
-      if (a === 't-custom') { m = parseFloat(String(prompt('Hẹn giờ bao nhiêu phút?', '10') || '').replace(',', '.')); if (!(m > 0)) return; }
       try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (err) { /* bỏ qua */ }
+      let m = Number(t.dataset.m);
+      if (a === 't-custom') { m = parseFloat(String((await ask({ title: 'Hẹn giờ bao nhiêu phút?', input: true, value: '10', ok: 'Bắt đầu' })) || '').replace(',', '.')); if (!(m > 0)) return; }
       const s = L.cook[r.id];
       s.timer = { step: s.step, end: Date.now() + m * 60000, left: null, fired: false };
       saveL(); render();
@@ -786,7 +806,7 @@
       catch (err) { const sel = getSelection(), rg = document.createRange(); rg.selectNodeContents($('#my-id')); sel.removeAllRanges(); sel.addRange(rg); toast('Hãy bấm sao chép thủ công'); }
     }
     else if (a === 'demo-admin') { api.setAdminMode(t.checked); S.me = await api.session(); fillMe(); render(); }
-    else if (a === 'demo-reset') { if (confirm('Xoá toàn bộ dữ liệu thử trên trình duyệt này?')) { api.reset(); localStorage.removeItem(LKEY); location.hash = ''; location.reload(); } }
+    else if (a === 'demo-reset') { if (await ask({ title: 'Xoá toàn bộ dữ liệu thử?', text: 'Chỉ xoá dữ liệu trên trình duyệt này.', ok: 'Xoá', danger: true })) { api.reset(); BakingApi.store.removeItem(LKEY); location.hash = ''; location.reload(); } }
   });
 
   document.addEventListener('input', (e) => {
