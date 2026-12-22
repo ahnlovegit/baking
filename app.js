@@ -521,6 +521,73 @@
     }
   }
 
+  /* ---------- Nhập dữ liệu từ bản cũ (IndexedDB / file sao lưu) ---------- */
+  function dataUrlBlob(u) {
+    const [head, b64] = u.split(',');
+    const bin = atob(b64), arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: (head.match(/data:([^;,]+)/) || [])[1] || 'image/jpeg' });
+  }
+  const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  function oldTopic(l) {
+    if (LTOPICS[l.tag]) return l.tag;
+    if (/starter|levain/i.test(l.title)) return 'Starter';
+    if (/polish|poolish|biga|sponge/i.test(l.title)) return 'Preferment';
+    return 'Techniques';
+  }
+  async function oldPhotos(media) {
+    const out = [];
+    for (const m of (media || []).filter((x) => x && x.type === 'image').slice(0, MAX_PHOTOS)) {
+      try {
+        if (/^data:image\//.test(m.src)) out.push(await api.upload(await shrink(dataUrlBlob(m.src))));
+        else if (/^https:\/\//.test(m.src)) out.push(m.src);
+      } catch (e) { /* bỏ ảnh lỗi, giữ phần còn lại */ }
+    }
+    return out;
+  }
+  async function importOld(file) {
+    const say = (t) => { const e = $('#import-status'); if (e) e.textContent = t; };
+    let d;
+    try { d = JSON.parse(await file.text()); } catch (e) { return toast('Không đọc được file này'); }
+    const oldR = Array.isArray(d.recipes) ? d.recipes : [], oldL = Array.isArray(d.lessons) ? d.lessons : [];
+    if (!oldR.length && !oldL.length) return toast('File không có công thức hay bài học nào');
+    if (!(await ask({ title: `Nhập ${oldR.length} công thức và ${oldL.length} bài học?`, text: 'Mục trùng tên sẽ được bỏ qua. Các mục nhập vào sẽ đứng tên bạn; ảnh được nén rồi tải lên.', ok: 'Nhập' }))) return;
+    const idMap = {}, total = oldR.length + oldL.length;
+    let n = 0, added = 0, skipped = 0, failed = 0;
+    for (const l of oldL) {
+      say(`Đang nhập ${++n}/${total}: ${l.title || ''}`);
+      const ex = S.lessons.find((x) => sameName(x.title, l.title));
+      if (!String(l.title || '').trim() || ex) { if (ex) idMap[l.id] = ex.id; skipped++; continue; }
+      try {
+        const saved = await api.save('lessons', { title: String(l.title).trim().slice(0, 160), topic: oldTopic(l), body: l.body || '', compare: l.cmp || '', photos: await oldPhotos(l.media), video_url: null });
+        S.lessons.unshift(saved); idMap[l.id] = saved.id; added++;
+      } catch (e) { failed++; }
+    }
+    for (const r of oldR) {
+      say(`Đang nhập ${++n}/${total}: ${r.name || ''}`);
+      if (!String(r.name || '').trim() || S.recipes.some((x) => sameName(x.name, r.name))) { skipped++; continue; }
+      const nn = (v) => (isNaN(num(v)) ? null : num(v));
+      try {
+        const saved = await api.save('recipes', {
+          name: String(r.name).trim().slice(0, 120), category: RCATS[r.cat] ? r.cat : 'Other', difficulty: DIFF[r.diff] ? r.diff : null,
+          total_time: r.time || null, oven_temp: nn(r.oven), yield_amount: nn(r.yn), yield_unit: r.yu || null,
+          ingredients: (r.ings || []).filter((i) => String(i.n || '').trim()).map((i) => {
+            const o = { n: String(i.n).trim(), a: isNaN(num(i.a)) ? String(i.a || '') : num(i.a), u: i.u || '' };
+            if (i.note) o.note = i.note;
+            if (/flour|bột mì|bột bánh/i.test(i.n)) o.flour = true;
+            return o;
+          }),
+          steps: r.steps || '', tips: r.tips || '', photos: await oldPhotos(r.media), video_url: null,
+          lesson_ids: (r.links || []).map((id) => idMap[id]).filter(Boolean)
+        });
+        S.recipes.unshift(saved); added++;
+      } catch (e) { failed++; }
+    }
+    const msg = `Xong: thêm ${added} mục, bỏ qua ${skipped} mục trùng tên${failed ? `, lỗi ${failed} mục` : ''}.`;
+    await reload().catch(() => {});
+    render(); say(msg); toast(msg);
+  }
+
   function shrink(file) {
     return new Promise((res, rej) => {
       const url = URL.createObjectURL(file), img = new Image();
@@ -677,6 +744,10 @@
         <form id="rename" class="field"><span>Tên hiển thị</span><div style="display:flex;gap:8px"><input class="input" name="name" maxlength="40" required value="${esc(me.name)}" aria-label="Tên hiển thị"><button class="btn pri" type="submit">Lưu</button></div></form>
         <p class="hint" style="margin:0">Bạn đã tạo ${nr} công thức và ${nl} bài học. ${me.admin ? 'Là admin, bạn sửa và xoá được mọi mục.' : 'Bạn sửa và xoá được những mục do chính mình tạo.'}</p>
       </section>
+      ${me.admin ? `<section class="box"><h2>Nhập từ sổ tay cũ</h2>
+        <p class="hint" style="margin:0">Chọn file sao lưu (.json) của bản sổ tay cũ, ví dụ file <code>data/so-tay-cu.json</code> hoặc file tạo bằng nút “Xuất bản sao lưu” ở bản cũ. Mục nào trùng tên với mục đã có sẽ được bỏ qua, nên nhập lại nhiều lần cũng không bị trùng.</p>
+        <label class="btn" style="align-self:flex-start">Chọn file .json<input type="file" id="import-file" accept=".json,application/json" hidden></label>
+        <p class="hint" id="import-status" style="margin:0" aria-live="polite"></p></section>` : ''}
       <section class="box"><h2>Giao diện</h2>
         <div class="chips" style="margin:0;padding:0">${[['auto', 'Theo máy'], ['light', 'Sáng'], ['dark', 'Tối']].map(([v, l]) => `<button class="chip${th === v ? ' on' : ''}" data-a="theme" data-v="${v}" aria-pressed="${th === v}">${l}</button>`).join('')}</div></section>
       <section class="box"><h2>Tài khoản trên máy này</h2>
@@ -829,6 +900,9 @@
       ui.sort = t.value;
       const r = parseRoute();
       $('#cards').innerHTML = cardsHtml(r.name);
+    } else if (t.id === 'import-file') {
+      if (t.files[0]) importOld(t.files[0]);
+      t.value = '';
     } else if (t.id === 'photo-input') {
       addPhotos(t.files);
     } else if (t.id === 'scale-g') render();
